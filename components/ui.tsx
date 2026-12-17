@@ -117,9 +117,17 @@ export function MoveList({ sans, ply, onSelect, startMoveNumber = 1, blackFirst 
   empty?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  // Keep the current move visible by scrolling only the list itself.
+  // scrollIntoView would also scroll the page, which on phones yanks the
+  // board out of view after every move because the list sits below it.
   useEffect(() => {
-    const el = ref.current?.querySelector('[data-current="true"]');
-    el?.scrollIntoView({ block: 'nearest' });
+    const box = ref.current;
+    const el = box?.querySelector<HTMLElement>('[data-current="true"]');
+    if (!box || !el) return;
+    const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+    const bottom = top + el.offsetHeight;
+    if (top < box.scrollTop) box.scrollTop = top;
+    else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
   }, [ply, sans.length]);
 
   if (sans.length === 0) return <div className="px-4 pb-4 text-sm text-subtle">{empty}</div>;
