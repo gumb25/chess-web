@@ -16,7 +16,7 @@ interface Props {
 const MODES: { id: Tab; title: string; text: string; Icon: (p: { size?: number }) => React.ReactNode; tint: string }[] = [
   { id: 'puzzle',   title: 'Puzzles',  text: 'Find the winning move in real game positions.', Icon: TargetIcon,     tint: 'bg-accent-soft text-accent-soft-fg' },
   { id: 'play',     title: 'Play',     text: 'Take on Stockfish at any strength, with hints.', Icon: SwordsIcon,     tint: 'bg-success-soft text-success' },
-  { id: 'openings', title: 'Openings', text: 'Explore named openings and popular replies.',     Icon: BookIcon,       tint: 'bg-info-soft text-info' },
+  { id: 'openings', title: 'Openings', text: 'Learn the ideas behind openings, then practise.',     Icon: BookIcon,       tint: 'bg-info-soft text-info' },
   { id: 'analyze',  title: 'Analysis', text: 'Set up any position and see the engine’s view.',  Icon: MicroscopeIcon, tint: 'bg-surface-2 text-fg' },
 ];
 

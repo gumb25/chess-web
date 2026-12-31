@@ -113,3 +113,9 @@ export const ClipboardIcon = (p: IconProps) => (
 export const ShuffleIcon = (p: IconProps) => (
   <Icon {...p}><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="m15 15 6 6"/><path d="M4 4l5 5"/></Icon>
 );
+export const CapIcon = (p: IconProps) => (
+  <Icon {...p}><path d="M2.5 9.5 12 5l9.5 4.5L12 14 2.5 9.5Z"/><path d="M6.5 11.5v4.5c1.5 1.5 3.5 2.2 5.5 2.2s4-.7 5.5-2.2v-4.5"/><path d="M21.5 9.5v5"/></Icon>
+);
+export const CompassIcon = (p: IconProps) => (
+  <Icon {...p}><circle cx="12" cy="12" r="8.5"/><path d="m15.5 8.5-2 5-5 2 2-5 5-2Z"/></Icon>
+);
