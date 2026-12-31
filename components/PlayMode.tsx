@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { Chess, Square } from 'chess.js';
 import ChessBoard from './ChessBoard';
 import ChessPiece from './ChessPiece';
-import { AppSettings, skillLabel } from '@/lib/types';
+import { AppSettings, SKILL_PRESETS, skillLabel, skillPreset } from '@/lib/types';
+import { loadGame, saveGame } from '@/lib/storage';
 import { useStockfish } from '@/hooks/useStockfish';
 import { BoardLayout, Panel, PlayerBar, MoveList, Status } from './ui';
 import { BulbIcon, UndoIcon, FlagIcon, FlipIcon, ShuffleIcon, MicroscopeIcon, PlayIcon, CheckIcon, XIcon } from './Icons';
@@ -19,16 +20,51 @@ interface Props {
 
 type GameState = 'setup' | 'playing' | 'over';
 type ColorChoice = 'w' | 'b' | 'random';
-type LastMove = { from: Square; to: Square } | null;
-type PlayedMove = { san: string; uci: string };
+type PlayedMove = { san: string; uci: string; from: Square; to: Square };
+type Result = { title: string; outcome: 'win' | 'loss' | 'draw' };
+type Game = { startFen: string; moves: PlayedMove[]; playerColor: 'w' | 'b' };
 
-const PRESETS = [
-  { value: 1, label: 'Beginner' },
-  { value: 5, label: 'Casual' },
-  { value: 10, label: 'Club' },
-  { value: 15, label: 'Advanced' },
-  { value: 20, label: 'Master' },
-];
+// Replays the whole game, so the position knows its history. A bare FEN
+// doesn't, and repetitions would never be detected.
+function replay(startFen: string, moves: PlayedMove[]): Chess {
+  const c = new Chess(startFen);
+  for (const m of moves) c.move(m.san);
+  return c;
+}
+
+function play(c: Chess, from: string, to: string, promotion?: string): PlayedMove | null {
+  try {
+    const m = c.move({ from, to, promotion });
+    return { san: m.san, uci: `${m.from}${m.to}${m.promotion ?? ''}`, from: m.from, to: m.to };
+  } catch { return null; }
+}
+
+function resultOf(c: Chess, playerColor: 'w' | 'b'): Result | null {
+  if (c.isCheckmate()) return c.turn() === playerColor
+    ? { title: 'Stockfish wins by checkmate', outcome: 'loss' }
+    : { title: 'You win by checkmate!', outcome: 'win' };
+  if (c.isStalemate()) return { title: 'Draw by stalemate', outcome: 'draw' };
+  if (c.isThreefoldRepetition()) return { title: 'Draw by repetition', outcome: 'draw' };
+  if (c.isInsufficientMaterial()) return { title: 'Draw: insufficient material', outcome: 'draw' };
+  if (c.isDrawByFiftyMoves()) return { title: 'Draw by the 50-move rule', outcome: 'draw' };
+  return null;
+}
+
+// The unfinished game from the last visit, if there is one.
+function restoreGame(): Game | null {
+  const saved = loadGame();
+  if (!saved) return null;
+  try {
+    const c = new Chess(saved.startFen);
+    const moves: PlayedMove[] = [];
+    for (const uci of saved.moves) {
+      const m = play(c, uci.slice(0, 2), uci.slice(2, 4), uci[4]);
+      if (!m) return null;
+      moves.push(m);
+    }
+    return c.isGameOver() ? null : { startFen: saved.startFen, moves, playerColor: saved.playerColor };
+  } catch { return null; }
+}
 
 function EngineAvatar() {
   return (
@@ -46,78 +82,68 @@ function YouAvatar() {
 }
 
 export default function PlayMode({ settings, initialFen, initialColor, onSettingsChange, onAnalyze }: Props) {
-  const [gameState, setGameState] = useState<GameState>(initialFen ? 'playing' : 'setup');
-  const [colorChoice, setColorChoice] = useState<ColorChoice>(initialColor ?? 'w');
-  const [playerColor, setPlayerColor] = useState<'w' | 'b'>(initialColor ?? 'w');
-  const [startFen, setStartFen] = useState<string>(() => new Chess(initialFen).fen());
-  const [chess, setChess] = useState<Chess>(() => new Chess(initialFen));
-  const [moves, setMoves] = useState<PlayedMove[]>([]);
-  // Positions before each of the player's moves, so Undo takes back the
-  // player's last move together with the engine's reply.
-  const [history, setHistory] = useState<{ chess: Chess; lastMove: LastMove; movesLen: number }[]>([]);
-  const [lastMove, setLastMove] = useState<LastMove>(null);
-  const [statusMsg, setStatusMsg] = useState<{ title: string; outcome: 'win' | 'loss' | 'draw' } | null>(null);
+  const [initial] = useState<Game | null>(() => initialFen
+    ? { startFen: initialFen, moves: [], playerColor: initialColor ?? 'w' }
+    : restoreGame());
+  const [gameState, setGameState] = useState<GameState>(initial ? 'playing' : 'setup');
+  const [colorChoice, setColorChoice] = useState<ColorChoice>(initial?.playerColor ?? 'w');
+  const [playerColor, setPlayerColor] = useState<'w' | 'b'>(initial?.playerColor ?? 'w');
+  const [startFen, setStartFen] = useState<string>(() => initial?.startFen ?? new Chess().fen());
+  const [moves, setMoves] = useState<PlayedMove[]>(initial?.moves ?? []);
+  const [statusMsg, setStatusMsg] = useState<Result | null>(null);
   const [thinking, setThinking] = useState(false);
-  const [skill, setSkill] = useState(settings.engineSkill);
   const [hintLevel, setHintLevel] = useState(0);
   const [hintSquare, setHintSquare] = useState<Square | null>(null);
   const [hintDestSquare, setHintDestSquare] = useState<Square | null>(null);
   const [confirmResign, setConfirmResign] = useState(false);
-  const [flipped, setFlipped] = useState(initialColor === 'b');
-  const engineColorRef = useRef<'w' | 'b'>('b');
-  // Bumped whenever the game is reset/abandoned so a late engine reply for an
-  // old position is discarded instead of being played on the new board.
-  const gameIdRef = useRef(0);
+  const [flipped, setFlipped] = useState(initial?.playerColor === 'b');
+  const skill = settings.engineSkill;
+  // Bumped whenever the position changes, so a late engine answer (a move or
+  // a hint) for an old position is discarded.
+  const requestRef = useRef(0);
 
-  const { getBestMove, sendCommand } = useStockfish();
+  const { getBestMove, failed } = useStockfish();
   const previewBoard = useMemo(() => new Chess(), []);
-
-  const applySkill = useCallback((level: number) => {
-    sendCommand(`setoption name Skill Level value ${level}`);
-  }, [sendCommand]);
-
-  const checkGameOver = (c: Chess): { title: string; outcome: 'win' | 'loss' | 'draw' } | null => {
-    if (c.isCheckmate()) return c.turn() === playerColor
-      ? { title: 'Stockfish wins by checkmate', outcome: 'loss' }
-      : { title: 'You win by checkmate!', outcome: 'win' };
-    if (c.isStalemate()) return { title: 'Draw by stalemate', outcome: 'draw' };
-    if (c.isThreefoldRepetition()) return { title: 'Draw by repetition', outcome: 'draw' };
-    if (c.isInsufficientMaterial()) return { title: 'Draw: insufficient material', outcome: 'draw' };
-    if (c.isDraw()) return { title: 'Draw', outcome: 'draw' };
-    return null;
-  };
-
-  const engineMove = useCallback(async (c: Chess) => {
-    const gameId = gameIdRef.current;
-    setThinking(true);
-    applySkill(skill);
-    try {
-      const result = await getBestMove(c.fen(), 1000);
-      if (gameId !== gameIdRef.current) return;
-      if (!result.bestMove || result.bestMove === '(none)') return;
-      const from = result.bestMove.slice(0, 2) as Square;
-      const to = result.bestMove.slice(2, 4) as Square;
-      const promo = result.bestMove[4] as string | undefined;
-      const c2 = new Chess(c.fen());
-      const mv = c2.move({ from, to, promotion: promo });
-      setChess(c2);
-      setLastMove({ from, to });
-      setMoves(m => [...m, { san: mv.san, uci: result.bestMove }]);
-      const over = checkGameOver(c2);
-      if (over) { setStatusMsg(over); setGameState('over'); }
-    } finally {
-      if (gameId === gameIdRef.current) setThinking(false);
-    }
-  }, [getBestMove, skill, applySkill, playerColor]); // eslint-disable-line react-hooks/exhaustive-deps
+  const chess = useMemo(() => replay(startFen, moves), [startFen, moves]);
+  const lastMove = moves.length > 0 ? moves[moves.length - 1] : null;
 
   useEffect(() => {
-    if (gameState === 'playing' && initialFen && initialColor) {
-      engineColorRef.current = initialColor === 'w' ? 'b' : 'w';
-      if (chess.turn() === engineColorRef.current) {
-        engineMove(chess);
-      }
-    }
+    saveGame(gameState === 'playing' ? { startFen, moves: moves.map(m => m.uci), playerColor } : null);
+  }, [gameState, startFen, moves, playerColor]);
+
+  const finish = (result: Result) => {
+    setStatusMsg(result);
+    setGameState('over');
+  };
+
+  const engineMove = async (game: Game) => {
+    const request = ++requestRef.current;
+    setThinking(true);
+    const { bestMove } = await getBestMove(game.startFen, { movetime: 1000, moves: game.moves.map(m => m.uci), skill });
+    if (request !== requestRef.current) return;
+    setThinking(false);
+    if (!bestMove) return; // engine failure: shown in the status banner
+    const c = replay(game.startFen, game.moves);
+    const move = play(c, bestMove.slice(0, 2), bestMove.slice(2, 4), bestMove[4]);
+    if (!move) return;
+    setMoves([...game.moves, move]);
+    const over = resultOf(c, game.playerColor);
+    if (over) finish(over);
+  };
+
+  // Opened on a position where the computer is to move.
+  useEffect(() => {
+    if (!initial || replay(initial.startFen, initial.moves).turn() === initial.playerColor) return;
+    const t = setTimeout(() => engineMove(initial), 0);
+    return () => clearTimeout(t);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Disarm "Confirm" by itself; iOS buttons never get focus, so never blur.
+  useEffect(() => {
+    if (!confirmResign) return;
+    const t = setTimeout(() => setConfirmResign(false), 4000);
+    return () => clearTimeout(t);
+  }, [confirmResign]);
 
   const resetHint = () => {
     setHintSquare(null);
@@ -127,89 +153,80 @@ export default function PlayMode({ settings, initialFen, initialColor, onSetting
 
   const startGame = () => {
     const color: 'w' | 'b' = colorChoice === 'random' ? (Math.random() < 0.5 ? 'w' : 'b') : colorChoice;
-    const c = new Chess();
-    gameIdRef.current++;
-    engineColorRef.current = color === 'w' ? 'b' : 'w';
+    const game: Game = { startFen: new Chess().fen(), moves: [], playerColor: color };
+    requestRef.current++;
     setPlayerColor(color);
     setFlipped(color === 'b');
-    setStartFen(c.fen());
-    setChess(c);
+    setStartFen(game.startFen);
     setMoves([]);
-    setHistory([]);
-    setLastMove(null);
     setStatusMsg(null);
     setThinking(false);
     setConfirmResign(false);
     resetHint();
     setGameState('playing');
-    // engineMove reads playerColor from its closure, which is still the old
-    // value here; the engine only needs the position, so that's fine.
-    if (color === 'b') engineMove(c);
+    if (color === 'b') engineMove(game);
   };
 
-  const handleMove = useCallback((from: Square, to: Square, promotion?: string): boolean => {
-    if (chess.turn() !== playerColor || thinking) return false;
-    const c = new Chess(chess.fen());
-    let result;
-    try { result = c.move({ from, to, promotion }); } catch { return false; }
-    if (!result) return false;
+  const handleMove = (from: Square, to: Square, promotion?: string): boolean => {
+    if (gameState !== 'playing' || chess.turn() !== playerColor || thinking) return false;
+    const c = replay(startFen, moves);
+    const move = play(c, from, to, promotion);
+    if (!move) return false;
 
-    setHistory(h => [...h, { chess, lastMove, movesLen: moves.length }]);
-    setChess(c);
-    setLastMove({ from, to });
-    setMoves(m => [...m, { san: result.san, uci: `${from}${to}${promotion ?? ''}` }]);
+    const next = [...moves, move];
+    requestRef.current++;
+    setMoves(next);
     setConfirmResign(false);
     resetHint();
 
-    const over = checkGameOver(c);
-    if (over) { setStatusMsg(over); setGameState('over'); return true; }
-
-    engineMove(c);
+    const over = resultOf(c, playerColor);
+    if (over) finish(over);
+    else engineMove({ startFen, moves: next, playerColor });
     return true;
-  }, [chess, lastMove, playerColor, thinking, engineMove, moves.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  };
+
+  // Undo goes back to the player's previous turn, taking the computer's reply
+  // with it. `undoTo` is -1 when they haven't moved yet.
+  const playerParity = startFen.split(' ')[1] === playerColor ? 0 : 1;
+  const undoTo = moves.length - ((moves.length - playerParity) % 2 === 0 ? 2 : 1);
+  const canUndo = undoTo >= 0 && !thinking;
 
   const handleUndo = () => {
-    if (history.length === 0 || thinking) return;
-    const prev = history[history.length - 1];
-    setHistory(h => h.slice(0, -1));
-    setChess(prev.chess);
-    setLastMove(prev.lastMove);
-    setMoves(m => m.slice(0, prev.movesLen));
+    if (!canUndo) return;
+    requestRef.current++;
+    setMoves(moves.slice(0, undoTo));
     resetHint();
   };
 
-  const handleHint = useCallback(async () => {
-    const result = await getBestMove(chess.fen(), 600);
-    if (!result.bestMove || result.bestMove === '(none)') return;
-    const from = result.bestMove.slice(0, 2) as Square;
-    const to = result.bestMove.slice(2, 4) as Square;
-    if (hintLevel === 0) { setHintSquare(from); setHintDestSquare(null); setHintLevel(1); }
-    else { setHintSquare(from); setHintDestSquare(to); setHintLevel(2); }
-  }, [chess, getBestMove, hintLevel]);
+  const handleHint = async () => {
+    const request = ++requestRef.current;
+    // Always at full strength, whatever level the opponent plays at.
+    const { bestMove } = await getBestMove(startFen, { movetime: 600, moves: moves.map(m => m.uci) });
+    if (!bestMove || request !== requestRef.current) return;
+    setHintSquare(bestMove.slice(0, 2) as Square);
+    setHintDestSquare(hintLevel === 0 ? null : bestMove.slice(2, 4) as Square);
+    setHintLevel(hintLevel === 0 ? 1 : 2);
+  };
 
   const handleResign = () => {
     if (!confirmResign) { setConfirmResign(true); return; }
-    gameIdRef.current++;
+    requestRef.current++;
     setThinking(false);
     setConfirmResign(false);
-    setStatusMsg({ title: 'You resigned', outcome: 'loss' });
-    setGameState('over');
+    finish({ title: 'You resigned', outcome: 'loss' });
   };
 
-  const changeSkill = (v: number, live = false) => {
-    setSkill(v);
-    if (live) applySkill(v);
-    onSettingsChange({ ...settings, engineSkill: v });
-  };
+  const changeSkill = (v: number) => onSettingsChange({ ...settings, engineSkill: v });
 
-  const strengthControl = (live: boolean) => (
+  const strengthControl = (
     <div className="flex flex-col gap-3">
       <div className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-surface-2">
-        {PRESETS.map(p => (
+        {SKILL_PRESETS.map(p => (
           <button
             key={p.value}
-            onClick={() => changeSkill(p.value, live)}
-            className={`py-2 rounded-lg text-xs font-semibold transition-all ${skillLabelBucket(skill) === p.value ? 'bg-surface text-fg shadow-[var(--shadow-sm)]' : 'text-muted hover:text-fg'}`}
+            onClick={() => changeSkill(p.value)}
+            aria-pressed={skillPreset(skill).value === p.value}
+            className={`py-2 rounded-lg text-xs font-semibold transition-all ${skillPreset(skill).value === p.value ? 'bg-surface text-fg shadow-[var(--shadow-sm)]' : 'text-muted hover:text-fg'}`}
           >
             {p.label}
           </button>
@@ -218,7 +235,7 @@ export default function PlayMode({ settings, initialFen, initialColor, onSetting
       <div className="flex items-center gap-3">
         <input
           type="range" min={0} max={20} value={skill}
-          onChange={e => changeSkill(+e.target.value, live)}
+          onChange={e => changeSkill(+e.target.value)}
           className="range flex-1"
           aria-label="Engine skill level"
         />
@@ -260,7 +277,7 @@ export default function PlayMode({ settings, initialFen, initialColor, onSetting
             <div className="eyebrow">Computer strength</div>
             <div className="text-sm font-semibold text-accent">{skillLabel(skill)}</div>
           </div>
-          {strengthControl(false)}
+          {strengthControl}
         </div>
         <button onClick={startGame} className="btn btn-primary h-12 text-base">
           <PlayIcon size={18}/> Start game
@@ -305,7 +322,13 @@ export default function PlayMode({ settings, initialFen, initialColor, onSetting
   if (gameState === 'over' && statusMsg) {
     const tone = statusMsg.outcome === 'win' ? 'success' : statusMsg.outcome === 'loss' ? 'danger' : 'info';
     const icon = statusMsg.outcome === 'win' ? <CheckIcon/> : statusMsg.outcome === 'loss' ? <XIcon/> : <span className="font-bold">½</span>;
-    status = <Status tone={tone} icon={icon} title={statusMsg.title}>{moves.length} moves played</Status>;
+    status = <Status tone={tone} icon={icon} title={statusMsg.title}>{Math.ceil(moves.length / 2)} move{moves.length > 2 ? 's' : ''} played</Status>;
+  } else if (failed && !isPlayerTurn && !thinking) {
+    status = (
+      <Status tone="danger" icon={<XIcon/>} title="Stockfish isn’t responding">
+        Your game is saved. <button onClick={() => window.location.reload()} className="font-semibold text-fg underline">Reload to continue</button>
+      </Status>
+    );
   } else if (thinking || !isPlayerTurn) {
     status = (
       <Status tone="neutral" icon={<span className="w-5 h-5 rounded-full border-2 border-line-strong border-t-accent animate-spin"/>} title="Stockfish is thinking…">
@@ -329,12 +352,11 @@ export default function PlayMode({ settings, initialFen, initialColor, onSetting
           <button onClick={handleHint} disabled={!isPlayerTurn || thinking || hintLevel >= 2} className="btn btn-soft h-12 flex-col gap-0.5 text-xs">
             <BulbIcon size={18}/> Hint
           </button>
-          <button onClick={handleUndo} disabled={history.length === 0 || thinking} className="btn btn-secondary h-12 flex-col gap-0.5 text-xs">
+          <button onClick={handleUndo} disabled={!canUndo} className="btn btn-secondary h-12 flex-col gap-0.5 text-xs">
             <UndoIcon size={18}/> Undo
           </button>
           <button
             onClick={handleResign}
-            onBlur={() => setConfirmResign(false)}
             className={`btn h-12 flex-col gap-0.5 text-xs ${confirmResign ? 'bg-danger text-white' : 'btn-danger'}`}
           >
             <FlagIcon size={18}/> {confirmResign ? 'Confirm' : 'Resign'}
@@ -376,16 +398,11 @@ export default function PlayMode({ settings, initialFen, initialColor, onSetting
 
       {gameState === 'playing' && (
         <Panel title="Computer strength">
-          <div className="px-4 pb-4">{strengthControl(true)}</div>
+          <div className="px-4 pb-4">{strengthControl}</div>
         </Panel>
       )}
     </>
   );
 
   return <BoardLayout board={boardCol} panel={panel}/>;
-}
-
-// Which preset a skill level belongs to (for highlighting the preset chip).
-function skillLabelBucket(skill: number): number {
-  return skill <= 3 ? 1 : skill <= 7 ? 5 : skill <= 12 ? 10 : skill <= 17 ? 15 : 20;
 }

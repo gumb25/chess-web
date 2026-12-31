@@ -4,7 +4,7 @@ import React, { useEffect, useRef } from 'react';
 import { Chess } from 'chess.js';
 import ChessPiece from './ChessPiece';
 import { evalBar } from '@/hooks/useEngineAnalysis';
-import type { PieceColor, PieceType } from '@/lib/types';
+import type { AppSettings, PieceColor, PieceType } from '@/lib/types';
 
 /* ── Page layout: board on the left, panel on the right (stacked on mobile) ── */
 export function BoardLayout({ board, panel, panelFirst = false }: {
@@ -77,6 +77,24 @@ export function Segmented<T extends string | number>({ options, value, onChange,
         </button>
       ))}
     </div>
+  );
+}
+
+/* ── Show/hide the engine's best-move arrow ─────────────────────────────── */
+export function BestMoveToggle({ settings, onChange }: { settings: AppSettings; onChange: (s: AppSettings) => void }) {
+  const on = settings.showBestMove;
+  return (
+    <button
+      role="switch"
+      aria-checked={on}
+      onClick={() => onChange({ ...settings, showBestMove: !on })}
+      className="flex items-center gap-2 py-2 -my-2 text-xs font-semibold text-muted hover:text-fg transition-colors"
+    >
+      Best move arrow
+      <span className={`w-8 h-5 rounded-full p-0.5 transition-colors ${on ? 'bg-accent' : 'bg-surface-3'}`}>
+        <span className={`block w-4 h-4 rounded-full bg-white shadow-[var(--shadow-sm)] transition-transform ${on ? 'translate-x-3' : ''}`}/>
+      </span>
+    </button>
   );
 }
 
@@ -181,9 +199,12 @@ export function material(chess: Chess) {
   for (const row of chess.board()) for (const c of row) if (c && c.type !== 'k') count[c.color][c.type]++;
   const captured = (by: PieceColor) => {
     const opp: PieceColor = by === 'w' ? 'b' : 'w';
+    // Pieces beyond the starting set are promoted pawns, which left the board
+    // without being captured.
+    const promoted = ['q', 'r', 'b', 'n'].reduce((s, t) => s + Math.max(0, count[opp][t] - START[t]), 0);
     const list: PieceType[] = [];
     for (const t of ['q', 'r', 'b', 'n', 'p'] as PieceType[]) {
-      const n = Math.max(0, START[t] - count[opp][t]);
+      const n = Math.max(0, START[t] - count[opp][t] - (t === 'p' ? promoted : 0));
       for (let i = 0; i < n; i++) list.push(t);
     }
     return list;
@@ -277,6 +298,7 @@ export function useArrowKeys(active: boolean, handlers: { left?: () => void; rig
     if (!active) return;
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
+      if (e.altKey || e.ctrlKey || e.metaKey) return; // browser shortcuts
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
       const map: Record<string, (() => void) | undefined> = {
         ArrowLeft: ref.current.left, ArrowRight: ref.current.right, ArrowUp: ref.current.up, ArrowDown: ref.current.down,
@@ -284,6 +306,18 @@ export function useArrowKeys(active: boolean, handlers: { left?: () => void; rig
       const fn = map[e.key];
       if (fn) { e.preventDefault(); fn(); }
     };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [active]);
+}
+
+/* ── Escape closes popups ───────────────────────────────────────────────── */
+export function useEscape(active: boolean, onEscape: () => void) {
+  const ref = useRef(onEscape);
+  useEffect(() => { ref.current = onEscape; });
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') ref.current(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [active]);

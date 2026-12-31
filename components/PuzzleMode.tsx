@@ -4,21 +4,25 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Chess, Square } from 'chess.js';
 import ChessBoard from './ChessBoard';
 import { Puzzle, AppSettings, DayStats, themeLabel } from '@/lib/types';
-import { BoardLayout, Panel, Status, Stat } from './ui';
+import { BoardLayout, Panel, Status, Stat, useArrowKeys } from './ui';
 import { BulbIcon, EyeIcon, FlipIcon, RetryIcon, ArrowRightIcon, CheckIcon, XIcon, MicroscopeIcon, FilterIcon, TargetIcon, FlameIcon } from './Icons';
-import { saveResult } from '@/lib/storage';
+import { loadAllStats, localDay, saveResult } from '@/lib/storage';
 
 interface Props {
   settings: AppSettings;
+  active?: boolean;
   dayStats: DayStats;
   onDayStatsChange: (s: DayStats) => void;
   onAnalyze?: (fen: string, moves: string[], playerColor: 'w' | 'b') => void;
   onOpenSettings?: () => void;
 }
 
+// Identifies the difficulty and puzzle types a puzzle was picked with.
+const filterKey = (s: AppSettings) => JSON.stringify([s.minRating, s.maxRating, s.puzzleThemes]);
+
 type PuzzleState = 'solving' | 'correct' | 'failed' | 'complete';
 
-export default function PuzzleMode({ settings, dayStats, onDayStatsChange, onAnalyze, onOpenSettings }: Props) {
+export default function PuzzleMode({ settings, active = true, dayStats, onDayStatsChange, onAnalyze, onOpenSettings }: Props) {
   const [puzzles, setPuzzles] = useState<Puzzle[]>([]);
   const [puzzle, setPuzzle] = useState<Puzzle | null>(null);
   const [chess, setChess] = useState<Chess>(new Chess());
@@ -37,6 +41,9 @@ export default function PuzzleMode({ settings, dayStats, onDayStatsChange, onAna
   // Consecutive clean solves this session.
   const [streak, setStreak] = useState(0);
   const [solvedClean, setSolvedClean] = useState(false);
+  // Nothing matched the difficulty + types, so this puzzle ignores them.
+  const [noMatch, setNoMatch] = useState(false);
+  const loadedFilterRef = useRef('');
   const usedHintRef = useRef(false);
   const scoredRef = useRef(false);
   const solutionTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -60,7 +67,7 @@ export default function PuzzleMode({ settings, dayStats, onDayStatsChange, onAna
     // Save the result first: the parent reloads all-time stats on change.
     saveResult({ puzzleId: puzzle.id, solved: success, usedHint: usedHintRef.current });
     // Start a fresh tally if the app was left open past midnight.
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localDay();
     const base: DayStats = dayStats.date === today ? dayStats : { date: today, correct: 0, incorrect: 0, played: 0 };
     const newStats: DayStats = {
       ...base,
@@ -78,7 +85,13 @@ export default function PuzzleMode({ settings, dayStats, onDayStatsChange, onAna
     if (cfg.puzzleThemes.length > 0) {
       filtered = filtered.filter(p => p.themes.some(t => cfg.puzzleThemes.includes(t)));
     }
+    setNoMatch(filtered.length === 0);
     if (filtered.length === 0) filtered = list;
+    loadedFilterRef.current = filterKey(cfg);
+    // Prefer puzzles that haven't been attempted yet.
+    const seen = new Set(loadAllStats().map(r => r.puzzleId));
+    const fresh = filtered.filter(p => !seen.has(p.id));
+    if (fresh.length > 0) filtered = fresh;
     const p = filtered[Math.floor(Math.random() * filtered.length)];
     const c = new Chess(p.fen);
 
@@ -118,27 +131,38 @@ export default function PuzzleMode({ settings, dayStats, onDayStatsChange, onAna
       .catch(() => setLoadError(true));
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Coming back from Settings with new filters: swap out a puzzle the user
+  // hasn't started, so the change is visible right away.
+  const untouched = state === 'solving' && moveIndex === 1 && hintLevel === 0;
+  useEffect(() => {
+    if (!active || !untouched || scoredRef.current || puzzles.length === 0) return;
+    if (loadedFilterRef.current === filterKey(settings)) return;
+    const t = setTimeout(() => loadPuzzle(puzzles, settings), 0);
+    return () => clearTimeout(t);
+  }, [active, untouched, puzzles, settings, loadPuzzle]);
+
   const handleMove = useCallback((from: Square, to: Square, promotion?: string): boolean => {
     if (!puzzle || state !== 'solving' || chess.turn() !== playerColor) return false;
     const expected = puzzle.moves[moveIndex];
     const uci = `${from}${to}${promotion ?? ''}`;
-    const expectedNorm = expected.length === 5 ? expected : expected.slice(0, 4);
-    const uciNorm = uci.length === 5 ? uci : uci.slice(0, 4);
+    const c = new Chess(chess.fen());
+    try { c.move({ from, to, promotion }); } catch { return false; }
 
-    if (uciNorm !== expectedNorm) {
+    // Some positions have more than one checkmate; any of them is right.
+    const altMate = uci !== expected && c.isCheckmate();
+    if (uci !== expected && !altMate) {
       setErrorSquare(to);
       setState('failed');
       recordResult(false);
       return false;
     }
 
-    const c = new Chess(chess.fen());
-    c.move({ from, to, promotion: promotion ?? (expected[4] as string | undefined) });
     setLastMove({ from, to });
     setHintSquare(null);
     setHintDestSquare(null);
+    setHintLevel(0);
 
-    const nextIndex = moveIndex + 1;
+    const nextIndex = altMate ? puzzle.moves.length : moveIndex + 1;
 
     if (nextIndex >= puzzle.moves.length) {
       setChess(c);
@@ -248,6 +272,8 @@ export default function PuzzleMode({ settings, dayStats, onDayStatsChange, onAna
     if (puzzles.length > 0) loadPuzzle(puzzles, settings);
   };
 
+  useArrowKeys(active && state === 'complete', { right: handleNextPuzzle });
+
   if (!puzzle) {
     return (
       <div className="flex items-center justify-center h-[60vh]">
@@ -335,8 +361,8 @@ export default function PuzzleMode({ settings, dayStats, onDayStatsChange, onAna
         )}
         {state === 'complete' && (
           <>
-            <button onClick={handleNextPuzzle} disabled={showSolution} className="btn btn-primary h-12 col-span-2 text-base">
-              Next puzzle <ArrowRightIcon size={18}/>
+            <button onClick={handleNextPuzzle} className="btn btn-primary h-12 col-span-2 text-base">
+              {showSolution ? 'Skip to next puzzle' : 'Next puzzle'} <ArrowRightIcon size={18}/>
             </button>
             <button
               onClick={() => onAnalyze?.(puzzle.fen, puzzle.moves, flipped ? 'b' : 'w')}
@@ -375,11 +401,17 @@ export default function PuzzleMode({ settings, dayStats, onDayStatsChange, onAna
         </div>
       </Panel>
 
+      {noMatch && (
+        <p className="text-sm text-accent-soft-fg bg-accent-soft rounded-xl px-4 py-3">
+          No puzzles match your difficulty and types, so this one is picked from all puzzles.
+        </p>
+      )}
+
       <button onClick={onOpenSettings} className="card px-4 py-3 flex items-center gap-3 text-left hover:border-line-strong transition-colors">
         <span className="w-9 h-9 rounded-lg bg-surface-2 text-muted flex items-center justify-center"><FilterIcon size={18}/></span>
         <span className="flex-1 min-w-0">
           <span className="block text-sm font-semibold text-fg">Difficulty {ratingRange}</span>
-          <span className="block text-xs text-subtle truncate">{filtered ? `${settings.puzzleThemes.length} puzzle types selected` : 'All puzzle types'} · Change</span>
+          <span className="block text-xs text-subtle truncate">{filtered ? `${settings.puzzleThemes.length} puzzle type${settings.puzzleThemes.length === 1 ? '' : 's'} selected` : 'All puzzle types'} · Change</span>
         </span>
       </button>
     </>
