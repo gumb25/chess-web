@@ -86,3 +86,70 @@ export function saveGame(game: SavedGame | null): void {
   if (typeof window === 'undefined') return;
   try { localStorage.removeItem(GAME_KEY); } catch { /* */ }
 }
+
+/* ── Opening trainer progress ───────────────────────────────────────────── */
+
+const OPENING_KEY = 'chess_opening_progress';
+
+/** Progress on one trainer line, keyed "courseId/lineId". */
+export interface LineProgress {
+  /** Played through once with the moves shown. */
+  studied: boolean;
+  /** Practice runs finished, and how many had no mistakes. */
+  practiced: number;
+  perfect: number;
+  /** Spaced-repetition box: 0 = still learning, 4+ = mastered. */
+  box: number;
+  /** Local day (YYYY-MM-DD) the line is next due for review. */
+  due: string | null;
+  /** Mistakes in the latest practice run. */
+  lastMistakes: number | null;
+}
+
+// Days until the next review, by box.
+const REVIEW_DAYS = [1, 1, 3, 7, 16, 35];
+export const MASTERED_BOX = 4;
+
+const EMPTY_PROGRESS: LineProgress = { studied: false, practiced: 0, perfect: 0, box: 0, due: null, lastMistakes: null };
+
+export function loadOpeningProgress(): Record<string, LineProgress> {
+  const all = read<Record<string, LineProgress>>(OPENING_KEY);
+  return all && typeof all === 'object' && !Array.isArray(all) ? all : {};
+}
+
+function updateLine(key: string, fn: (p: LineProgress) => LineProgress): Record<string, LineProgress> {
+  const all = loadOpeningProgress();
+  all[key] = fn({ ...EMPTY_PROGRESS, ...all[key] });
+  write(OPENING_KEY, all);
+  return all;
+}
+
+function addDays(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return localDay(d);
+}
+
+export function markLineStudied(key: string) {
+  return updateLine(key, p => ({ ...p, studied: true, due: p.due ?? localDay() }));
+}
+
+/** A finished practice run: no mistakes moves the line up a box, any mistake sends it back. */
+export function recordLinePractice(key: string, mistakes: number) {
+  return updateLine(key, p => {
+    const box = mistakes === 0 ? Math.min(p.box + 1, REVIEW_DAYS.length - 1) : 0;
+    return {
+      ...p,
+      studied: true,
+      practiced: p.practiced + 1,
+      perfect: p.perfect + (mistakes === 0 ? 1 : 0),
+      box,
+      due: addDays(mistakes === 0 ? REVIEW_DAYS[box] : 1),
+      lastMistakes: mistakes,
+    };
+  });
+}
+
+export function isLineDue(p: LineProgress | undefined): boolean {
+  return !!p?.studied && !!p.due && p.due <= localDay();
+}

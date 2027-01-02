@@ -1,12 +1,15 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Chess, Square } from 'chess.js';
 import ChessBoard from './ChessBoard';
 import { AppSettings } from '@/lib/types';
+import { courseForOpening } from '@/lib/openingCourses';
+import { loadOpeningProgress } from '@/lib/storage';
+import OpeningTrainer, { TrainerView } from './OpeningTrainer';
 import { useEngineAnalysis, evalBar } from '@/hooks/useEngineAnalysis';
-import { BoardLayout, Panel, BestMoveToggle, EvalBar, MoveList, useArrowKeys, useEscape } from './ui';
-import { FlipIcon, ResetIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsLeftIcon, ChevronsRightIcon, PlayIcon, BookIcon } from './Icons';
+import { BoardLayout, Panel, BestMoveToggle, EvalBar, MoveList, Segmented, useArrowKeys, useEscape } from './ui';
+import { FlipIcon, ResetIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsLeftIcon, ChevronsRightIcon, PlayIcon, BookIcon, CapIcon, CompassIcon } from './Icons';
 
 interface OpeningInfo {
   eco: string;
@@ -31,6 +34,63 @@ interface Props {
   onPlayFromHere?: (fen: string, color: 'w' | 'b') => void;
 }
 
+type Section = 'learn' | 'explore';
+
+// The Openings tab: the trainer (courses on the ideas behind each opening)
+// and the explorer (free browsing of the opening book). Both stay mounted so
+// switching keeps a lesson or an explored line where it was.
+export default function OpeningMode({ settings, active = true, onSettingsChange, onPlayFromHere }: Props) {
+  const [section, setSection] = useState<Section>('learn');
+  const [view, setView] = useState<TrainerView>({ kind: 'catalog' });
+  const [progress, setProgress] = useState(loadOpeningProgress);
+
+  // Every lesson start gets a fresh run number, so "Practise again" or a
+  // second visit to the same line starts it from scratch.
+  const runs = useRef(0);
+  const showView = (v: TrainerView) => {
+    setView(v.kind === 'lesson' ? { ...v, run: ++runs.current } : v);
+    window.scrollTo(0, 0);
+  };
+
+  const switcher = (
+    <div className="max-w-[280px]">
+      <Segmented<Section>
+        options={[
+          { value: 'learn', label: <><CapIcon size={16}/> Learn</> },
+          { value: 'explore', label: <><CompassIcon size={16}/> Explore</> },
+        ]}
+        value={section}
+        onChange={setSection}
+      />
+    </div>
+  );
+
+  return (
+    <>
+      <div hidden={section !== 'learn'}>
+        {view.kind === 'lesson' ? (
+          <OpeningTrainer view={view} onView={showView} progress={progress} onProgress={setProgress} settings={settings} onPlayFromHere={onPlayFromHere}/>
+        ) : (
+          <div className="mx-auto w-full max-w-[1240px] px-4 sm:px-6 pt-3 pb-8 lg:py-6 flex flex-col gap-4 lg:gap-6">
+            {switcher}
+            <OpeningTrainer view={view} onView={showView} progress={progress} onProgress={setProgress} settings={settings} onPlayFromHere={onPlayFromHere}/>
+          </div>
+        )}
+      </div>
+      <div hidden={section !== 'explore'}>
+        <div className="mx-auto w-full max-w-[1240px] px-3 sm:px-6 pt-3 lg:pt-6">{switcher}</div>
+        <OpeningExplorer
+          settings={settings}
+          active={active && section === 'explore'}
+          onSettingsChange={onSettingsChange}
+          onPlayFromHere={onPlayFromHere}
+          onLearn={courseId => { setSection('learn'); showView({ kind: 'course', courseId }); }}
+        />
+      </div>
+    </>
+  );
+}
+
 function normalEpd(fen: string) {
   return fen.split(' ').slice(0, 4).join(' ');
 }
@@ -47,7 +107,7 @@ function positionAt(sans: string[], ply: number): { chess: Chess; lastMove: { fr
   return { chess, lastMove };
 }
 
-export default function OpeningMode({ settings, active = true, onSettingsChange, onPlayFromHere }: Props) {
+function OpeningExplorer({ settings, active = true, onSettingsChange, onPlayFromHere, onLearn }: Props & { onLearn: (courseId: string) => void }) {
   const [db, setDb] = useState<OpeningDB | null>(null);
   const [dbError, setDbError] = useState(false);
   const [moveHistory, setMoveHistory] = useState<string[]>([]);
@@ -216,6 +276,15 @@ export default function OpeningMode({ settings, active = true, onSettingsChange,
             <div className="text-[11px] text-subtle">{isAnalyzing ? 'thinking' : 'eval'}</div>
           </div>
         </div>
+        {opening && courseForOpening(opening.name) && (
+          <button
+            onClick={() => onLearn(courseForOpening(opening.name)!.id)}
+            className="mt-3 w-full flex items-center gap-2 text-sm font-semibold text-accent-soft-fg bg-accent-soft rounded-lg px-3 py-2 hover:brightness-95 transition"
+          >
+            <CapIcon size={16}/> Learn the ideas behind the {courseForOpening(opening.name)!.name}
+            <ChevronRightIcon size={16} className="ml-auto"/>
+          </button>
+        )}
         {transposition && (
           <div className="mt-3 text-xs text-accent-soft-fg bg-accent-soft rounded-lg px-2.5 py-1.5">
             ↔ Transposition. {transposition}
