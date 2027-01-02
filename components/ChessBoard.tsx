@@ -3,6 +3,7 @@
 import React, { useState, useCallback, useId, useRef } from 'react';
 import { Chess, Square } from 'chess.js';
 import ChessPiece, { BoardPieceG } from './ChessPiece';
+import { useEscape } from './ui';
 import { BoardTheme, BOARD_THEMES, PieceColor, PieceType } from '@/lib/types';
 
 export interface Arrow {
@@ -131,7 +132,7 @@ export default function ChessBoard({
   };
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (disabled || promotionPending || e.button > 0) return;
+    if (disabled || promotionPending || !e.isPrimary || e.button > 0) return;
     const { x, y, sq } = pointToBoard(e);
     if (!sq) return;
     const piece = getPiece(sq);
@@ -151,7 +152,7 @@ export default function ChessBoard({
   };
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!drag) return;
+    if (!drag || !e.isPrimary) return;
     const { x, y, sq } = pointToBoard(e);
     const moved = drag.moved || Math.hypot(x - drag.startX, y - drag.startY) > DRAG_THRESHOLD;
     setDrag({ ...drag, x, y, moved });
@@ -159,7 +160,7 @@ export default function ChessBoard({
   };
 
   const handlePointerUp = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (!drag) return;
+    if (!drag || !e.isPrimary) return;
     const { sq } = pointToBoard(e);
     const d = drag;
     setDrag(null);
@@ -186,6 +187,8 @@ export default function ChessBoard({
     onMove?.(promotionPending.from, promotionPending.to, piece);
     setPromotionPending(null);
   };
+
+  useEscape(!!promotionPending, () => setPromotionPending(null));
 
   const inCheck = chess.isCheck();
   const kingSquare: Square | null = (() => {
@@ -348,6 +351,8 @@ export default function ChessBoard({
         <div
           className="absolute inset-0 flex items-center justify-center bg-black/55 z-10 backdrop-blur-[2px]"
           onClick={() => setPromotionPending(null)}
+          role="dialog"
+          aria-label="Choose a piece to promote to"
         >
           <div className="card animate-pop p-3 flex flex-col items-center gap-2" onClick={e => e.stopPropagation()}>
             <div className="eyebrow">Promote to</div>

@@ -5,7 +5,7 @@ import { Chess, Square } from 'chess.js';
 import ChessBoard from './ChessBoard';
 import { AppSettings } from '@/lib/types';
 import { useEngineAnalysis, evalBar } from '@/hooks/useEngineAnalysis';
-import { BoardLayout, Panel, EvalBar, MoveList, useArrowKeys } from './ui';
+import { BoardLayout, Panel, BestMoveToggle, EvalBar, MoveList, useArrowKeys, useEscape } from './ui';
 import { FlipIcon, ResetIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsLeftIcon, ChevronsRightIcon, PlayIcon, BookIcon } from './Icons';
 
 interface OpeningInfo {
@@ -27,6 +27,7 @@ interface OpeningDB {
 interface Props {
   settings: AppSettings;
   active?: boolean;
+  onSettingsChange: (s: AppSettings) => void;
   onPlayFromHere?: (fen: string, color: 'w' | 'b') => void;
 }
 
@@ -46,7 +47,7 @@ function positionAt(sans: string[], ply: number): { chess: Chess; lastMove: { fr
   return { chess, lastMove };
 }
 
-export default function OpeningMode({ settings, active = true, onPlayFromHere }: Props) {
+export default function OpeningMode({ settings, active = true, onSettingsChange, onPlayFromHere }: Props) {
   const [db, setDb] = useState<OpeningDB | null>(null);
   const [dbError, setDbError] = useState(false);
   const [moveHistory, setMoveHistory] = useState<string[]>([]);
@@ -81,7 +82,7 @@ export default function OpeningMode({ settings, active = true, onPlayFromHere }:
   const fen = chess.fen();
 
   // Stockfish evaluation of the displayed position, from White's perspective.
-  const { isReady, isAnalyzing, evalScore, arrows } = useEngineAnalysis(fen);
+  const { isReady, failed, isAnalyzing, evalScore, arrows } = useEngineAnalysis(fen);
 
   const seq = moveHistory.slice(0, currentPly).join(' ');
   const firstPath = firstPaths.get(epd);
@@ -101,8 +102,8 @@ export default function OpeningMode({ settings, active = true, onPlayFromHere }:
 
   const handleMove = useCallback((from: Square, to: Square, promotion?: string): boolean => {
     const c = new Chess(chess.fen());
-    const result = c.move({ from, to, promotion });
-    if (!result) return false;
+    let result;
+    try { result = c.move({ from, to, promotion }); } catch { return false; }
     playSan(result.san, c.fen());
     return true;
   }, [chess, playSan]);
@@ -127,7 +128,18 @@ export default function OpeningMode({ settings, active = true, onPlayFromHere }:
     setFirstPaths(new Map([[normalEpd(new Chess().fen()), '']]));
   };
 
-  const opening: OpeningInfo | null = db?.positions[epd] ?? null;
+  // Past the end of the book, keep naming the opening the line came from.
+  const { opening, bookPly } = useMemo(() => {
+    const c = new Chess();
+    let found: { opening: OpeningInfo | null; bookPly: number } = { opening: null, bookPly: 0 };
+    for (let i = 0; db && i < currentPly; i++) {
+      c.move(moveHistory[i]);
+      const o = db.positions[normalEpd(c.fen())];
+      if (o) found = { opening: o, bookPly: i + 1 };
+    }
+    return found;
+  }, [db, moveHistory, currentPly]);
+  const inBook = bookPly === currentPly;
   const topMoves: MoveEntry[] = db?.moves[epd]?.slice(0, 5) ?? [];
   const loading = db === null && !dbError;
 
@@ -140,6 +152,8 @@ export default function OpeningMode({ settings, active = true, onPlayFromHere }:
     down: () => setCurrentPly(moveHistory.length),
   });
 
+  useEscape(showNameModal, () => setShowNameModal(false));
+
   const boardCol = (
     <div className="flex gap-2 sm:gap-3 items-stretch">
       <EvalBar evalScore={evalScore} flipped={flipped} ready={isReady}/>
@@ -150,7 +164,7 @@ export default function OpeningMode({ settings, active = true, onPlayFromHere }:
           theme={settings.boardTheme}
           onMove={handleMove}
           lastMove={lastMove}
-          arrows={arrows}
+          arrows={settings.showBestMove ? arrows : []}
         />
       </div>
     </div>
@@ -164,6 +178,17 @@ export default function OpeningMode({ settings, active = true, onPlayFromHere }:
 
   const panel = (
     <>
+      {/* Right under the board, so stepping through a line never moves the buttons */}
+      <div className="flex gap-2">
+        {navBtn(() => setCurrentPly(0), currentPly === 0, 'Start', <ChevronsLeftIcon size={18}/>)}
+        {navBtn(handleBack, currentPly === 0, 'Back', <ChevronLeftIcon size={18}/>)}
+        {navBtn(handleForward, currentPly >= moveHistory.length, 'Forward', <ChevronRightIcon size={18}/>)}
+        {navBtn(() => setCurrentPly(moveHistory.length), currentPly >= moveHistory.length, 'End', <ChevronsRightIcon size={18}/>)}
+        <button onClick={() => setFlipped(f => !f)} aria-label="Flip board" title="Flip board" className="btn btn-ghost btn-icon h-11 w-11">
+          <FlipIcon size={18}/>
+        </button>
+      </div>
+
       {/* Opening name */}
       <section className="card p-4">
         <div className="flex items-start gap-3">
@@ -177,6 +202,7 @@ export default function OpeningMode({ settings, active = true, onPlayFromHere }:
               <button onClick={() => setShowNameModal(true)} className="text-left w-full" title="Tap for full name">
                 <span className="text-[11px] font-mono font-semibold bg-surface-2 text-muted px-1.5 py-0.5 rounded">{opening.eco}</span>
                 <span className="block font-bold text-fg leading-snug mt-1 line-clamp-2">{opening.name}</span>
+                {!inBook && <span className="block text-sm text-muted mt-0.5">Out of book since move {Math.floor(bookPly / 2) + 1}</span>}
               </button>
             ) : (
               <div className="pt-0.5">
@@ -186,7 +212,7 @@ export default function OpeningMode({ settings, active = true, onPlayFromHere }:
             )}
           </div>
           <div className="text-right shrink-0">
-            <div className="text-sm font-bold tabular-nums text-fg">{isReady ? evalLabel : '…'}</div>
+            <div className="text-sm font-bold tabular-nums text-fg">{failed ? '–' : isReady ? evalLabel : '…'}</div>
             <div className="text-[11px] text-subtle">{isAnalyzing ? 'thinking' : 'eval'}</div>
           </div>
         </div>
@@ -198,7 +224,10 @@ export default function OpeningMode({ settings, active = true, onPlayFromHere }:
       </section>
 
       {/* Popular continuations */}
-      <Panel title="Popular replies">
+      <Panel
+        title="Popular moves"
+        action={<BestMoveToggle settings={settings} onChange={onSettingsChange}/>}
+      >
         {topMoves.length === 0 ? (
           <div className="px-4 pb-4 text-sm text-subtle">
             {loading ? 'Loading…' : dbError ? 'Unavailable' : 'No more book moves from here.'}
@@ -222,16 +251,6 @@ export default function OpeningMode({ settings, active = true, onPlayFromHere }:
         )}
       </Panel>
 
-      <div className="flex gap-2">
-        {navBtn(() => setCurrentPly(0), currentPly === 0, 'Start', <ChevronsLeftIcon size={18}/>)}
-        {navBtn(handleBack, currentPly === 0, 'Back', <ChevronLeftIcon size={18}/>)}
-        {navBtn(handleForward, currentPly >= moveHistory.length, 'Forward', <ChevronRightIcon size={18}/>)}
-        {navBtn(() => setCurrentPly(moveHistory.length), currentPly >= moveHistory.length, 'End', <ChevronsRightIcon size={18}/>)}
-        <button onClick={() => setFlipped(f => !f)} aria-label="Flip board" title="Flip board" className="btn btn-ghost btn-icon h-11 w-11">
-          <FlipIcon size={18}/>
-        </button>
-      </div>
-
       <Panel
         title="Your line"
         action={moveHistory.length > 0 && (
@@ -241,7 +260,7 @@ export default function OpeningMode({ settings, active = true, onPlayFromHere }:
         <MoveList sans={moveHistory} ply={currentPly} onSelect={setCurrentPly} empty="Your moves will appear here."/>
       </Panel>
 
-      {onPlayFromHere && currentPly > 0 && (
+      {onPlayFromHere && currentPly > 0 && !chess.isGameOver() && (
         <button onClick={() => onPlayFromHere(fen, chess.turn())} className="btn btn-secondary h-11">
           <PlayIcon size={16}/> Play this position vs computer
         </button>
@@ -252,6 +271,9 @@ export default function OpeningMode({ settings, active = true, onPlayFromHere }:
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm px-6"
           onClick={() => setShowNameModal(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Opening name"
         >
           <div className="card animate-pop p-5 max-w-sm w-full" onClick={e => e.stopPropagation()}>
             <div className="flex items-center gap-2 mb-3">

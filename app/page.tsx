@@ -1,10 +1,10 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import dynamic from 'next/dynamic';
 import ChessPiece from '@/components/ChessPiece';
 import { Tab, AppSettings } from '@/lib/types';
-import { loadSettings, saveSettings, loadAllStats, loadDayStats, saveDayStats } from '@/lib/storage';
+import { loadSettings, saveSettings, loadAllStats, loadDayStats, saveDayStats, loadGame } from '@/lib/storage';
 import type { DayStats, PuzzleResult } from '@/lib/types';
 import {
   HomeIcon, TargetIcon, SwordsIcon, BookIcon, MicroscopeIcon, TrophyIcon, SettingsIcon,
@@ -39,7 +39,23 @@ const TITLES: Record<Tab, string> = {
   analyze: 'Analysis', progress: 'Progress', settings: 'Settings',
 };
 
-type AnalyzeState = { fen: string; moves: string[]; playerColor?: 'w' | 'b' };
+// `id` changes on every request, so asking for the same position twice still
+// opens it afresh.
+type AnalyzeState = { id: number; fen: string; moves: string[]; playerColor?: 'w' | 'b'; ply?: number };
+type PlayState = { id: number; fen: string; color: 'w' | 'b' };
+
+// The open tab lives in the URL (#play), so the browser's back button moves
+// between tabs and a refresh stays put.
+const NAV_EVENT = 'chess:navigate';
+function subscribeTab(cb: () => void) {
+  const events = ['popstate', 'hashchange', NAV_EVENT];
+  events.forEach(e => window.addEventListener(e, cb));
+  return () => events.forEach(e => window.removeEventListener(e, cb));
+}
+function currentTab(): Tab {
+  const id = window.location.hash.slice(1);
+  return Object.hasOwn(TITLES, id) ? id as Tab : 'home';
+}
 
 function Logo() {
   return (
@@ -53,7 +69,7 @@ function Logo() {
 }
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>('home');
+  const tab = useSyncExternalStore(subscribeTab, currentTab, () => 'home' as Tab);
   const [settings, setSettings] = useState<AppSettings>(loadSettings);
   const [dayStats, setDayStats] = useState<DayStats>(loadDayStats);
   const [allStats, setAllStats] = useState<PuzzleResult[]>(loadAllStats);
@@ -61,7 +77,19 @@ export default function App() {
   // throw away an in-progress game, puzzle or opening line.
   const [visited, setVisited] = useState<Set<Tab>>(() => new Set());
   const [analyzeState, setAnalyzeState] = useState<AnalyzeState | null>(null);
-  const [playState, setPlayState] = useState<{ fen?: string; color?: 'w' | 'b' } | null>(null);
+  const [playState, setPlayState] = useState<PlayState | null>(null);
+  if (!visited.has(tab)) setVisited(new Set(visited).add(tab));
+
+  useEffect(() => {
+    document.title = tab === 'home' ? 'Chess' : `${TITLES[tab]} · Chess`;
+  }, [tab]);
+
+  // Left open overnight: start the new day's tally when the user returns.
+  useEffect(() => {
+    const refresh = () => { if (!document.hidden) setDayStats(loadDayStats()); };
+    document.addEventListener('visibilitychange', refresh);
+    return () => document.removeEventListener('visibilitychange', refresh);
+  }, []);
 
   // Apply the Light/Dark choice. "System" removes the override.
   useEffect(() => {
@@ -82,22 +110,25 @@ export default function App() {
   };
 
   const goTo = (t: Tab) => {
-    setTab(t);
-    if (!visited.has(t)) setVisited(v => new Set(v).add(t));
+    if (t !== tab) {
+      window.history.pushState(null, '', t === 'home' ? window.location.pathname : `#${t}`);
+      window.dispatchEvent(new Event(NAV_EVENT));
+    }
     window.scrollTo(0, 0);
   };
 
-  const handleAnalyze = (fen: string, moves: string[], playerColor?: 'w' | 'b') => {
-    setAnalyzeState({ fen, moves, playerColor });
+  const handleAnalyze = (fen: string, moves: string[], playerColor?: 'w' | 'b', ply?: number) => {
+    setAnalyzeState(prev => ({ id: (prev?.id ?? 0) + 1, fen, moves, playerColor, ply }));
     goTo('analyze');
   };
 
   const handlePlayFromHere = (fen: string, color: 'w' | 'b') => {
-    setPlayState({ fen, color });
+    if (loadGame()?.moves.length && !window.confirm('You have a game in progress. Replace it with this position?')) return;
+    setPlayState(prev => ({ id: (prev?.id ?? 0) + 1, fen, color }));
     goTo('play');
   };
 
-  const show = (t: Tab) => visited.has(t) || tab === t;
+  const show = (t: Tab) => visited.has(t);
 
   const navButton = (item: NavItem) => {
     const active = tab === item.id;
@@ -163,15 +194,16 @@ export default function App() {
         {show('puzzle') && <div hidden={tab !== 'puzzle'}>
           <PuzzleMode
             settings={settings}
+            active={tab === 'puzzle'}
             dayStats={dayStats}
             onDayStatsChange={handleDayStatsChange}
-            onAnalyze={(fen, moves, playerColor) => handleAnalyze(fen, moves, playerColor)}
+            onAnalyze={(fen, moves, playerColor) => handleAnalyze(fen, moves, playerColor, 1)}
             onOpenSettings={() => goTo('settings')}
           />
         </div>}
         {show('play') && <div hidden={tab !== 'play'}>
           <PlayMode
-            key={playState ? JSON.stringify(playState) : 'default'}
+            key={playState?.id ?? 0}
             settings={settings}
             initialFen={playState?.fen}
             initialColor={playState?.color}
@@ -181,17 +213,19 @@ export default function App() {
         </div>}
         {show('analyze') && <div hidden={tab !== 'analyze'}>
           <AnalyzeMode
-            key={analyzeState ? JSON.stringify(analyzeState) : 'default'}
+            key={analyzeState?.id ?? 0}
             settings={settings}
             active={tab === 'analyze'}
             initialFen={analyzeState?.fen}
             initialMoves={analyzeState?.moves}
+            initialPly={analyzeState?.ply}
             initialPlayerColor={analyzeState?.playerColor}
+            onSettingsChange={handleSettingsChange}
             onPlayFromHere={handlePlayFromHere}
           />
         </div>}
         {show('openings') && <div hidden={tab !== 'openings'}>
-          <OpeningMode settings={settings} active={tab === 'openings'} onPlayFromHere={handlePlayFromHere}/>
+          <OpeningMode settings={settings} active={tab === 'openings'} onSettingsChange={handleSettingsChange} onPlayFromHere={handlePlayFromHere}/>
         </div>}
         {tab === 'progress' && <StatsView results={allStats} dayStats={dayStats} onPuzzle={() => goTo('puzzle')}/>}
         {tab === 'settings' && <SettingsView settings={settings} onChange={handleSettingsChange}/>}

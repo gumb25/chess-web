@@ -1,9 +1,9 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import { Chess, Square } from 'chess.js';
 import type { Arrow } from '@/components/ChessBoard';
-import { useStockfish, StockfishResult } from './useStockfish';
+import { useStockfish } from './useStockfish';
 
 // Flip the sign of a Stockfish score string ("45", "-45", "M3", "-M3").
 function negateScore(s: string): string {
@@ -20,21 +20,10 @@ interface Analysis {
 
 // Continuously evaluates `fen` with a dedicated Stockfish worker. Results are
 // keyed by FEN so a slow answer for an old position can never be shown on a
-// newer one. `bestMove()` reuses the in-flight (or finished) search for the
-// current position rather than starting a second one, which would otherwise
-// cancel the running evaluation and leave it hanging.
+// newer one.
 export function useEngineAnalysis(fen: string, movetime = 800) {
-  const { getBestMove, isReady } = useStockfish();
+  const { getBestMove, isReady, failed } = useStockfish();
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
-  const searchRef = useRef<{ fen: string; promise: Promise<StockfishResult> } | null>(null);
-
-  const search = useCallback((f: string) => {
-    if (searchRef.current?.fen === f) return searchRef.current.promise;
-    const promise = getBestMove(f, movetime);
-    searchRef.current = { fen: f, promise };
-    return promise;
-  }, [getBestMove, movetime]);
-
   const chess = new Chess(fen);
   const isMate = chess.isCheckmate();
   const isOver = isMate || chess.isStalemate() || chess.isDraw();
@@ -43,26 +32,21 @@ export function useEngineAnalysis(fen: string, movetime = 800) {
   useEffect(() => {
     if (!isReady || isOver) return;
     let cancelled = false;
-    search(fen).then(result => {
-      if (cancelled) return;
+    getBestMove(fen, { movetime }).then(result => {
+      if (cancelled || !result.bestMove) return;
       // Stockfish reports the score relative to the side to move. Normalize
       // it so the eval bar is always from White's perspective.
       const score = sideToMove === 'b' ? negateScore(result.score) : result.score;
-      const arrows: Arrow[] = result.pv.slice(0, 5).map((uci, i) => ({
-        from: uci.slice(0, 2) as Square,
-        to: uci.slice(2, 4) as Square,
+      const arrows: Arrow[] = [{
+        from: result.bestMove.slice(0, 2) as Square,
+        to: result.bestMove.slice(2, 4) as Square,
         color: '#4f8fe8',
-        opacity: Math.max(0.25, 0.82 - i * 0.14),
-      }));
+        opacity: 0.82,
+      }];
       setAnalysis({ fen, score, arrows, pv: result.pv });
     });
     return () => { cancelled = true; };
-  }, [fen, isReady, isOver, sideToMove, search]);
-
-  const bestMove = useCallback(async (): Promise<string> => {
-    if (isOver) return '';
-    return (await search(fen)).bestMove;
-  }, [fen, isOver, search]);
+  }, [fen, isReady, isOver, sideToMove, getBestMove, movetime]);
 
   const isCurrent = analysis?.fen === fen;
   // Keep showing the previous score while the new one is computed so the bar
@@ -73,11 +57,11 @@ export function useEngineAnalysis(fen: string, movetime = 800) {
 
   return {
     isReady,
-    isAnalyzing: isReady && !isOver && !isCurrent,
+    failed,
+    isAnalyzing: isReady && !failed && !isOver && !isCurrent,
     evalScore,
     arrows: !isOver && isCurrent ? analysis.arrows : [],
     pv: !isOver && isCurrent ? analysis.pv : [],
-    bestMove,
   };
 }
 

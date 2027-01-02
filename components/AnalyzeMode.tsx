@@ -5,9 +5,9 @@ import { Chess, Square } from 'chess.js';
 import ChessBoard from './ChessBoard';
 import { AppSettings } from '@/lib/types';
 import { useEngineAnalysis, evalBar } from '@/hooks/useEngineAnalysis';
-import { BoardLayout, Panel, EvalBar, MoveList, useArrowKeys } from './ui';
+import { BoardLayout, Panel, BestMoveToggle, EvalBar, MoveList, useArrowKeys } from './ui';
 import {
-  BulbIcon, FlipIcon, PlayIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsLeftIcon, ChevronsRightIcon,
+  FlipIcon, PlayIcon, ChevronLeftIcon, ChevronRightIcon, ChevronsLeftIcon, ChevronsRightIcon,
   ResetIcon, ClipboardIcon,
 } from './Icons';
 
@@ -16,7 +16,10 @@ interface Props {
   active?: boolean;
   initialFen?: string;
   initialMoves?: string[]; // UCI
+  /** Move to open on. Defaults to the end of the line. */
+  initialPly?: number;
   initialPlayerColor?: 'w' | 'b';
+  onSettingsChange: (s: AppSettings) => void;
   onPlayFromHere?: (fen: string, color: 'w' | 'b') => void;
 }
 
@@ -65,6 +68,31 @@ function describeEval(score: string): string {
   return `${side} is winning`;
 }
 
+// Reads a pasted FEN or PGN. Returns an error message if it's neither.
+function parsePosition(text: string): { fen: string; moves: Move[] } | string {
+  try {
+    const c = new Chess(text);
+    // chess.js accepts this, but no legal game can reach it and the engine
+    // has nothing sensible to say about it.
+    const opponent = c.turn() === 'w' ? 'b' : 'w';
+    const king = c.findPiece({ type: 'k', color: opponent })[0];
+    if (king && c.isAttacked(king, c.turn())) return 'Impossible position: the side that just moved is still in check.';
+    return { fen: c.fen(), moves: [] };
+  } catch { /* not a FEN */ }
+  try {
+    const c = new Chess();
+    c.loadPgn(text);
+    const history = c.history({ verbose: true });
+    if (history.length > 0) {
+      return {
+        fen: history[0].before,
+        moves: history.map(m => ({ san: m.san, from: m.from, to: m.to, promotion: m.promotion })),
+      };
+    }
+  } catch { /* not a PGN either */ }
+  return 'That doesn’t look like a valid FEN or PGN.';
+}
+
 function pvToSan(fen: string, pv: string[], max = 8): string[] {
   const c = new Chess(fen);
   const out: string[] = [];
@@ -76,19 +104,16 @@ function pvToSan(fen: string, pv: string[], max = 8): string[] {
   return out;
 }
 
-export default function AnalyzeMode({ settings, active = true, initialFen, initialMoves, initialPlayerColor, onPlayFromHere }: Props) {
+export default function AnalyzeMode({ settings, active = true, initialFen, initialMoves, initialPly, initialPlayerColor, onSettingsChange, onPlayFromHere }: Props) {
   const [startFen, setStartFen] = useState(() => {
     try { return new Chess(initialFen).fen(); } catch { return START_FEN; }
   });
   const [moves, setMoves] = useState<Move[]>(() => buildMoves(initialFen ?? START_FEN, initialMoves));
-  const [ply, setPly] = useState(() => moves.length);
+  const [ply, setPly] = useState(() => Math.min(initialPly ?? moves.length, moves.length));
   const [flipped, setFlipped] = useState(() => initialPlayerColor === 'b');
-  const [hintLevel, setHintLevel] = useState(0);
-  const [hintSquare, setHintSquare] = useState<Square | null>(null);
-  const [hintDestSquare, setHintDestSquare] = useState<Square | null>(null);
   const [fenInput, setFenInput] = useState('');
   const [fenError, setFenError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'fen' | 'pgn' | null>(null);
 
   const { chess, lastMove } = useMemo(() => {
     const c = new Chess(startFen);
@@ -101,20 +126,13 @@ export default function AnalyzeMode({ settings, active = true, initialFen, initi
   }, [startFen, moves, ply]);
 
   const fen = chess.fen();
-  const { isReady, isAnalyzing, evalScore, arrows, bestMove, pv } = useEngineAnalysis(fen);
+  const { isReady, failed, isAnalyzing, evalScore, arrows, pv } = useEngineAnalysis(fen);
   const gameOverMsg = gameOverMessage(chess);
   const startChess = useMemo(() => new Chess(startFen), [startFen]);
   const bestLine = useMemo(() => pvToSan(fen, pv), [fen, pv]);
 
-  const clearHint = () => {
-    setHintSquare(null);
-    setHintDestSquare(null);
-    setHintLevel(0);
-  };
-
   const goToPly = useCallback((p: number) => {
     setPly(Math.max(0, Math.min(moves.length, p)));
-    clearHint();
   }, [moves.length]);
 
   // Playing a move from an earlier position starts a new branch.
@@ -130,38 +148,20 @@ export default function AnalyzeMode({ settings, active = true, initialFen, initi
       setMoves([...moves.slice(0, ply), { san: result.san, from, to, promotion }]);
       setPly(ply + 1);
     }
-    clearHint();
     return true;
   }, [fen, moves, ply]);
 
-  const handleHint = async () => {
-    const move = await bestMove();
-    if (!move) return;
-    setHintSquare(move.slice(0, 2) as Square);
-    if (hintLevel === 0) {
-      setHintDestSquare(null);
-      setHintLevel(1);
-    } else {
-      setHintDestSquare(move.slice(2, 4) as Square);
-      setHintLevel(2);
-    }
-  };
-
-  const loadFen = (value: string) => {
+  const loadPosition = (value: string) => {
     const v = value.trim();
     if (!v) return;
-    try {
-      const c = new Chess(v);
-      setStartFen(c.fen());
-      setMoves([]);
-      setPly(0);
-      setFenError(null);
-      setFenInput('');
-      setFlipped(c.turn() === 'b');
-      clearHint();
-    } catch {
-      setFenError('That doesn’t look like a valid FEN.');
-    }
+    const loaded = parsePosition(v);
+    if (typeof loaded === 'string') { setFenError(loaded); return; }
+    setStartFen(loaded.fen);
+    setMoves(loaded.moves);
+    setPly(0);
+    setFenError(null);
+    setFenInput('');
+    setFlipped(loaded.moves.length === 0 && loaded.fen.split(' ')[1] === 'b');
   };
 
   const reset = () => {
@@ -169,14 +169,20 @@ export default function AnalyzeMode({ settings, active = true, initialFen, initi
     setMoves([]);
     setPly(0);
     setFenError(null);
-    clearHint();
+    setFlipped(false);
   };
 
-  const copyFen = async () => {
+  const copy = async (what: 'fen' | 'pgn') => {
+    let text = fen;
+    if (what === 'pgn') {
+      const c = new Chess(startFen);
+      for (const m of moves) c.move(m.san);
+      text = c.pgn();
+    }
     try {
-      await navigator.clipboard.writeText(fen);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
+      await navigator.clipboard.writeText(text);
+      setCopied(what);
+      setTimeout(() => setCopied(null), 1500);
     } catch { /* clipboard unavailable */ }
   };
 
@@ -188,8 +194,8 @@ export default function AnalyzeMode({ settings, active = true, initialFen, initi
   });
 
   const { label: evalLabel, whiteAdvantage } = evalBar(evalScore);
-  const evalText = gameOverMsg ? (chess.isCheckmate() ? '#' : '½–½') : evalLabel;
-  const evalSub = gameOverMsg ?? (!isReady ? 'Starting engine…' : describeEval(evalScore));
+  const evalText = gameOverMsg ? (chess.isCheckmate() ? '#' : '½–½') : failed || !isReady ? '…' : evalLabel;
+  const evalSub = gameOverMsg ?? (failed ? 'Engine unavailable. Refresh to retry.' : !isReady ? 'Starting engine…' : describeEval(evalScore));
 
   const boardCol = (
     <div className="flex gap-2 sm:gap-3 items-stretch">
@@ -200,9 +206,7 @@ export default function AnalyzeMode({ settings, active = true, initialFen, initi
           flipped={flipped}
           theme={settings.boardTheme}
           onMove={handleMove}
-          arrows={arrows}
-          hintSquare={hintSquare}
-          hintDestSquare={hintDestSquare}
+          arrows={settings.showBestMove ? arrows : []}
           lastMove={lastMove}
         />
       </div>
@@ -255,39 +259,39 @@ export default function AnalyzeMode({ settings, active = true, initialFen, initi
         />
       </Panel>
 
-      <div className="grid grid-cols-2 gap-2">
-        <button onClick={handleHint} disabled={!!gameOverMsg || hintLevel >= 2} className="btn btn-soft h-12">
-          <BulbIcon size={18}/> {hintLevel === 0 ? 'Best move' : hintLevel === 1 ? 'Show target' : 'Shown'}
+      {onPlayFromHere && (
+        <button onClick={() => onPlayFromHere(fen, chess.turn())} disabled={chess.isGameOver()} className="btn btn-primary h-12">
+          <PlayIcon size={18}/> Play from here
         </button>
-        {onPlayFromHere && (
-          <button onClick={() => onPlayFromHere(fen, chess.turn())} disabled={!!gameOverMsg} className="btn btn-primary h-12">
-            <PlayIcon size={18}/> Play from here
-          </button>
-        )}
-      </div>
+      )}
 
-      <Panel title="Position">
+      <Panel title="Position" action={<BestMoveToggle settings={settings} onChange={onSettingsChange}/>}>
         <div className="px-4 pb-4 flex flex-col gap-2">
           <form
             className="flex gap-2"
-            onSubmit={e => { e.preventDefault(); loadFen(fenInput); }}
+            onSubmit={e => { e.preventDefault(); loadPosition(fenInput); }}
           >
-            <input
+            <textarea
               value={fenInput}
               onChange={e => { setFenInput(e.target.value); setFenError(null); }}
-              placeholder="Paste a FEN to load a position"
-              className="flex-1 min-w-0 h-10 px-3 rounded-lg bg-surface-2 border border-line text-sm text-fg placeholder:text-subtle focus:outline-none focus:border-accent"
-              aria-label="FEN"
+              onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); loadPosition(fenInput); } }}
+              rows={2}
+              placeholder="Paste a game (PGN) or position (FEN)"
+              className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-surface-2 border border-line text-base sm:text-sm text-fg placeholder:text-subtle resize-none focus:outline-none focus:border-accent"
+              aria-label="PGN or FEN"
             />
             <button type="submit" disabled={!fenInput.trim()} className="btn btn-secondary h-10 min-h-0">Load</button>
           </form>
-          {fenError && <div className="text-xs text-danger">{fenError}</div>}
-          <div className="flex gap-2">
-            <button onClick={copyFen} className="btn btn-ghost h-9 min-h-0 px-2 text-xs">
-              <ClipboardIcon size={16}/> {copied ? 'Copied!' : 'Copy FEN'}
+          {fenError && <div className="text-xs text-danger" role="alert">{fenError}</div>}
+          <div className="flex flex-wrap gap-1">
+            <button onClick={() => copy('fen')} className="btn btn-ghost h-9 min-h-0 px-2 text-xs">
+              <ClipboardIcon size={16}/> {copied === 'fen' ? 'Copied!' : 'Copy FEN'}
+            </button>
+            <button onClick={() => copy('pgn')} disabled={moves.length === 0} className="btn btn-ghost h-9 min-h-0 px-2 text-xs">
+              <ClipboardIcon size={16}/> {copied === 'pgn' ? 'Copied!' : 'Copy PGN'}
             </button>
             <button onClick={reset} className="btn btn-ghost h-9 min-h-0 px-2 text-xs">
-              <ResetIcon size={16}/> Starting position
+              <ResetIcon size={16}/> Reset
             </button>
           </div>
         </div>

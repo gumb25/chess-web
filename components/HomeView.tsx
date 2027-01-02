@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Chess } from 'chess.js';
 import ChessBoard from './ChessBoard';
+import { loadGame } from '@/lib/storage';
 import type { DayStats, PuzzleResult, Tab } from '@/lib/types';
 import { TargetIcon, SwordsIcon, BookIcon, MicroscopeIcon, ArrowRightIcon, ChevronRightIcon } from './Icons';
 
@@ -27,6 +28,7 @@ function greeting() {
 export default function HomeView({ dayStats, allStats, onNavigate }: Props) {
   // A static Italian Game position decorates the hero.
   const heroBoard = useMemo(() => new Chess('r1bqk1nr/pppp1ppp/2n5/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4'), []);
+  const [gameInProgress] = useState(() => loadGame() !== null);
   const accuracy = dayStats.played > 0 ? Math.round((dayStats.correct / dayStats.played) * 100) : null;
   const solvedAllTime = allStats.filter(r => r.solved).length;
 
@@ -52,7 +54,7 @@ export default function HomeView({ dayStats, allStats, onNavigate }: Props) {
               Start solving <ArrowRightIcon size={18}/>
             </button>
             <button onClick={() => onNavigate('play')} className="btn btn-secondary px-5 h-12 text-base">
-              Play the computer
+              {gameInProgress ? 'Continue your game' : 'Play the computer'}
             </button>
           </div>
         </div>

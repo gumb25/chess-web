@@ -1,17 +1,17 @@
 'use client';
 
 import React, { useState } from 'react';
-import { AppSettings, ALL_PUZZLE_THEMES, BoardTheme, BOARD_THEMES, Appearance, themeLabel, skillLabel } from '@/lib/types';
+import { AppSettings, ALL_PUZZLE_THEMES, PUZZLE_THEME_GROUPS, PUZZLE_RATING_MIN, PUZZLE_RATING_MAX, BoardTheme, BOARD_THEMES, Appearance, themeLabel, skillLabel } from '@/lib/types';
 import { PageHeader, Segmented } from './ui';
 import { SunIcon, MoonIcon, MonitorIcon, CheckIcon, ChevronRightIcon } from './Icons';
 import ChessPiece from './ChessPiece';
 
 const DIFFICULTY_PRESETS = [
-  { label: 'Beginner', min: 400, max: 1200 },
-  { label: 'Intermediate', min: 1000, max: 1800 },
-  { label: 'Advanced', min: 1600, max: 2400 },
-  { label: 'Expert', min: 2000, max: 2800 },
-  { label: 'Any', min: 400, max: 2800 },
+  { label: 'Beginner', min: PUZZLE_RATING_MIN, max: 1200 },
+  { label: 'Intermediate', min: 1200, max: 1700 },
+  { label: 'Advanced', min: 1700, max: 2100 },
+  { label: 'Expert', min: 2100, max: PUZZLE_RATING_MAX },
+  { label: 'Any', min: PUZZLE_RATING_MIN, max: PUZZLE_RATING_MAX },
 ];
 
 function Section({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
@@ -126,15 +126,15 @@ export default function SettingsView({ settings, onChange }: Props) {
           <div className="flex flex-col gap-3">
             <label className="flex items-center gap-3">
               <span className="text-sm text-muted w-24">Minimum</span>
-              <input type="range" min={400} max={2400} step={100} value={settings.minRating}
-                onChange={e => { const v = +e.target.value; update({ minRating: v, maxRating: Math.max(v, settings.maxRating) }); }}
+              <input type="range" min={PUZZLE_RATING_MIN} max={PUZZLE_RATING_MAX - 100} step={100} value={settings.minRating}
+                onChange={e => { const v = +e.target.value; update({ minRating: v, maxRating: Math.max(v + 100, settings.maxRating) }); }}
                 className="range flex-1"/>
               <span className="text-sm font-semibold text-fg w-12 text-right tabular-nums">{settings.minRating}</span>
             </label>
             <label className="flex items-center gap-3">
               <span className="text-sm text-muted w-24">Maximum</span>
-              <input type="range" min={800} max={2800} step={100} value={settings.maxRating}
-                onChange={e => { const v = +e.target.value; update({ maxRating: v, minRating: Math.min(v, settings.minRating) }); }}
+              <input type="range" min={PUZZLE_RATING_MIN + 100} max={PUZZLE_RATING_MAX} step={100} value={settings.maxRating}
+                onChange={e => { const v = +e.target.value; update({ maxRating: v, minRating: Math.min(v - 100, settings.minRating) }); }}
                 className="range flex-1"/>
               <span className="text-sm font-semibold text-fg w-12 text-right tabular-nums">{settings.maxRating}</span>
             </label>
@@ -155,26 +155,33 @@ export default function SettingsView({ settings, onChange }: Props) {
                 <button onClick={selectAll} className="btn btn-secondary h-8 min-h-0 text-xs">Select all</button>
                 <button onClick={() => setThemes([])} className="btn btn-ghost h-8 min-h-0 text-xs">Clear</button>
               </div>
-              <div className="flex flex-wrap gap-1.5">
-                {ALL_PUZZLE_THEMES.map(t => {
-                  const on = isChecked(t);
-                  return (
-                    <button
-                      key={t}
-                      onClick={() => toggleTheme(t)}
-                      aria-pressed={on}
-                      className={`chip py-1.5 px-3 text-[13px] border transition-colors ${on ? 'bg-accent-soft text-accent-soft-fg border-transparent font-semibold' : 'bg-surface border-line hover:border-line-strong'}`}
-                    >
-                      {on && <CheckIcon size={13}/>}{themeLabel(t)}
-                    </button>
-                  );
-                })}
+              <div className="flex flex-col gap-4">
+                {PUZZLE_THEME_GROUPS.map(g => (
+                  <div key={g.label}>
+                    <h3 className="eyebrow mb-2">{g.label}</h3>
+                    <div className="flex flex-wrap gap-1.5">
+                      {g.themes.map(t => {
+                        const on = isChecked(t);
+                        return (
+                          <button
+                            key={t}
+                            onClick={() => toggleTheme(t)}
+                            aria-pressed={on}
+                            className={`chip py-1.5 px-3 text-[13px] border transition-colors ${on ? 'bg-accent-soft text-accent-soft-fg border-transparent font-semibold' : 'bg-surface border-line hover:border-line-strong'}`}
+                          >
+                            {on && <CheckIcon size={13}/>}{themeLabel(t)}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           )}
         </section>
 
-        <Section title="Computer opponent" description="Default strength for new games. You can also change it mid-game.">
+        <Section title="Computer opponent" description="How strong Stockfish plays. Changes also apply to a game in progress.">
           <div className="flex items-center gap-3">
             <input type="range" min={0} max={20} value={settings.engineSkill}
               onChange={e => update({ engineSkill: +e.target.value })} className="range flex-1" aria-label="Engine skill level"/>
